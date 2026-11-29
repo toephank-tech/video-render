@@ -214,7 +214,7 @@ else
     LIST="$MOTION_DIR/concat.txt"
     : > "$LIST"
     for p in "${MOTION_PARTS[@]}"; do echo "file '$p'" >> "$LIST"; done
-    ffmpeg -y -f concat -safe 0 -i "$LIST" -c copy "$MOTION_FULL" \
+    ffmpeg -nostdin -y -f concat -safe 0 -i "$LIST" -c copy "$MOTION_FULL" \
       || fail "penyambungan potongan motion gagal"
   fi
   # Potong satu segmen 10 detik per scene motion dari file motion utuh.
@@ -225,7 +225,7 @@ else
     if [[ "$SCENE_IDX" -gt "$EFFECTIVE_SCENES" ]]; then break; fi
     if [[ "$TYPE" == "motion" ]]; then
       SEG_START=$(( (N - 1) * 10 ))
-      ffmpeg -y -ss "$SEG_START" -i "$MOTION_FULL" -t 10 \
+      ffmpeg -nostdin -y -ss "$SEG_START" -i "$MOTION_FULL" -t 10 \
         -c:v libx264 -pix_fmt yuv420p -an "$MOTION_DIR/s${N}.mp4" \
         || fail "pemotongan segmen motion scene $N gagal"
     fi
@@ -275,7 +275,7 @@ if abs(d - 10.0) > 0.5:
     sys.exit(1)
 PY
   OUT_CLIP="$CONV_DIR/s${N}.mp4"
-  ffmpeg -y -v error -i "$SRC" \
+  ffmpeg -nostdin -y -v error -i "$SRC" \
     -vf "scale=${WIDTH}:${HEIGHT},fps=30,format=yuv420p" \
     -c:v libx264 -preset medium -crf 18 -an "$OUT_CLIP" \
     || fail "pre-convert klip scene $N gagal"
@@ -298,7 +298,7 @@ for seg in "${SEGMENTS[@]}"; do
 done
 FILTER_CHAIN="${FILTER_CHAIN}concat=n=${EFFECTIVE_SCENES}:v=1:a=0[vout]"
 # shellcheck disable=SC2086
-ffmpeg -y -v error $FILTER_INPUTS \
+ffmpeg -nostdin -y -v error $FILTER_INPUTS \
   -filter_complex "$FILTER_CHAIN" -map "[vout]" \
   -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p "$PASS1" \
   || fail "Pass 1 (concat filter) gagal"
@@ -307,7 +307,7 @@ ffmpeg -y -v error $FILTER_INPUTS \
 log "Pass 2: bakar subtitle dengan filter ass + campur audio final"
 # Escape path subtitle untuk filter ass (titik dua dan koma di path).
 ASS_PATH="$(printf '%s' "$SUBS_FILE" | sed "s/\\\\/\\\\\\\\/g; s/:/\\\\:/g; s/'/\\\\'/g")"
-ffmpeg -y -v error -i "$PASS1" -i "$AUDIO_FILE" \
+ffmpeg -nostdin -y -v error -i "$PASS1" -i "$AUDIO_FILE" \
   -vf "ass='${ASS_PATH}'" \
   -map 0:v -map 1:a \
   -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p \
@@ -396,9 +396,9 @@ while IFS='|' read -r N FILE TYPE; do
   T2=$(( (N - 1) * 10 + 9 ))
   F1="$TMPDIR_WORK/f${N}a.png"
   F2="$TMPDIR_WORK/f${N}b.png"
-  if ffmpeg -y -v error -ss "$T1" -i "$FINAL_MP4" -frames:v 1 "$F1" \
-     && ffmpeg -y -v error -ss "$T2" -i "$FINAL_MP4" -frames:v 1 "$F2"; then
-    PSNR_LINE="$(ffmpeg -i "$F1" -i "$F2" -filter_complex "[0:v][1:v]psnr" -f null - 2>&1 | grep -o 'average:[0-9.]*' | head -1 || true)"
+  if ffmpeg -nostdin -y -v error -ss "$T1" -i "$FINAL_MP4" -frames:v 1 "$F1" \
+     && ffmpeg -nostdin -y -v error -ss "$T2" -i "$FINAL_MP4" -frames:v 1 "$F2"; then
+    PSNR_LINE="$(ffmpeg -nostdin -i "$F1" -i "$F2" -filter_complex "[0:v][1:v]psnr" -f null - 2>&1 | grep -o 'average:[0-9.]*' | head -1 || true)"
     PSNR_VAL="${PSNR_LINE#average:}"
     if [[ -n "$PSNR_VAL" ]]; then
       IS_STATIC="$(python3 - "$PSNR_VAL" <<'PY'
