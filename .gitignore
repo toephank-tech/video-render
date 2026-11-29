@@ -1,0 +1,6 @@
+node_modules/
+out/
+materials/
+materials.zip
+*.log
+.DS_Store
