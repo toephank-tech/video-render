@@ -1,0 +1,135 @@
+# Render video (Remotion motion + ffmpeg assembly) on a free GitHub runner.
+#
+# Why this exists: the production VM's RAM is limited, so the heavy steps
+# (Remotion motion render + ffmpeg assembly) cannot run there. A GitHub-hosted
+# ubuntu-latest runner has 7 GB RAM and is free: 2,000 Actions minutes/month
+# for a private repo, unlimited for a public repo.
+#
+# The workflow downloads a materials zip from Google Drive (gdown), renders
+# the Remotion motion composition in chunks (skipped when comp is "none"),
+# pre-converts the AI clips, assembles with the ffmpeg concat FILTER (never
+# the concat demuxer for the final assembly), burns ASS subtitles with the
+# `ass` filter, QCs with ffprobe, and uploads the finished MP4 as a workflow
+# artifact.
+#
+# Full-AI variant: this repo has no remotion/ folder, so the Remotion
+# install step is removed and the Node step has no dependency cache path.
+# For full-AI videos (comp="none") the Remotion render
+# inside render_video.sh is skipped entirely.
+#
+# Trigger it with (see the dispatch command in section 8.5):
+#   dispatch --repo OWNER/REPO --workflow render-video.yml \
+#     --inputs '{"materials_file_id":"<DRIVE_FILE_ID>","slug":"<slug>","comp":"none","duration":"90","width":"1080","height":"1920","mode":"full"}'
+
+name: Render video long-form (Remotion + ffmpeg)
+
+on:
+  workflow_dispatch:
+    inputs:
+      materials_file_id:
+        description: "Google Drive file ID of the materials zip (file must be shared: Anyone with the link can view)"
+        required: true
+        type: string
+      slug:
+        description: "Video slug, e.g. contoh-topik (used for the artifact name)"
+        required: true
+        type: string
+      comp:
+        description: "Remotion composition ID. Use 'none' for full-AI videos (no motion scenes — the Remotion render is skipped)."
+        required: false
+        default: "none"
+        type: string
+      duration:
+        description: "Video duration in seconds; must be a multiple of 10 and match config.json (e.g. 720 for a 12-minute video)"
+        required: true
+        default: "720"
+        type: string
+      width:
+        description: "Output width in px (1080 for Shorts, 1920 for landscape)"
+        required: true
+        default: "1920"
+        type: string
+      height:
+        description: "Output height in px (1920 for Shorts, 1080 for landscape)"
+        required: true
+        default: "1080"
+        type: string
+      mode:
+        description: "smoke = first two AI scenes only (20s end-to-end test); full = whole video"
+        required: true
+        default: "full"
+        type: choice
+        options: ["full", "smoke"]
+      output:
+        description: "Output filename (optional; when empty, taken from config.json inside the materials zip)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  render:
+    name: Render ${{ inputs.slug }} (${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install ffmpeg, fonts and Remotion browser deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg unzip fonts-dejavu-core fonts-liberation \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 \
+            libpango-1.0-0 libcairo2 libatspi2.0-0
+          # The motion comps use fontFamily "Arial, sans-serif"; Ubuntu has no
+          # Arial, so alias it to metric-compatible Liberation Sans.
+          sudo tee /etc/fonts/local.conf > /dev/null <<'EOF'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias><family>Arial</family><prefer><family>Liberation Sans</family></prefer></alias>
+          </fontconfig>
+          EOF
+          sudo fc-cache -f > /dev/null
+          fc-match Arial
+          fc-match "DejaVu Sans:bold"
+
+      - name: Install gdown (Google Drive downloader)
+        run: python3 -m pip install --break-system-packages --quiet gdown
+
+      - name: Download materials from Google Drive
+        run: |
+          gdown "${{ inputs.materials_file_id }}" -O materials.zip
+          ls -la materials.zip
+          unzip -q materials.zip -d materials
+          find materials -type f | sort
+
+      - name: Render video
+        run: |
+          bash render/render_video.sh \
+            --workdir "$GITHUB_WORKSPACE/materials" \
+            --remotion-dir "$GITHUB_WORKSPACE/remotion" \
+            --comp "${{ inputs.comp }}" \
+            --slug "${{ inputs.slug }}" \
+            --duration "${{ inputs.duration }}" \
+            --width "${{ inputs.width }}" \
+            --height "${{ inputs.height }}" \
+            --mode "${{ inputs.mode }}" \
+            --output "${{ inputs.output }}" \
+            --outdir "$GITHUB_WORKSPACE/out"
+
+      - name: Upload finished MP4 + QC report
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.slug }}-${{ inputs.mode }}
+          path: |
+            out/*.mp4
+            out/qc_report.txt
+          if-no-files-found: error
+          retention-days: 7
