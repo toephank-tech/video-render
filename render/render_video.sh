@@ -245,6 +245,37 @@ if grep -qF '\\N' "$SUBS_FILE"; then
   fail "subs.ass mengandung backslash ganda (\\\\N); perbaiki menjadi \\N tunggal di sumbernya"
 fi
 
+# ---------- Langkah 3b: generate Ken Burns clips from still images (on the runner) ----------
+# Materials for 12-min videos ship stills (stills/v01.jpg ...) instead of 72 pre-rendered
+# 10-second clips, so the heavy clip rendering happens on the GitHub runner, never locally.
+# Each visual covers 3 consecutive scenes (30 s): k=0 zoom-in, k=1 pan, k=2 zoom-out.
+log "Generate Ken Burns clips from stills (runner only)"
+GEN_DIR="$TMPDIR_WORK/genclips"
+mkdir -p "$GEN_DIR"
+while IFS='|' read -r N FILE TYPE; do
+  if [[ "$TYPE" == "still" ]]; then
+    STILL="$WORKDIR/$FILE"
+    [[ -f "$STILL" ]] || fail "still scene $N tidak ditemukan: $STILL"
+    NORM="$GEN_DIR/norm-${N}.jpg"
+    ffmpeg -nostdin -y -v error -i "$STILL" -vf "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,format=yuv420p" "$NORM" || fail "normalisasi still scene $N gagal"
+    K=$(( (N - 1) % 3 ))
+    VNUM=$(( (N - 1) / 3 + 1 ))
+    if [[ "$K" == "0" ]]; then
+      VF="scale=1920+288*t/10:1080+162*t/10:eval=frame,crop=1920:1080:x='(in_w-out_w)/2':y='(in_h-out_h)/2',fps=30,format=yuv420p"
+    elif [[ "$K" == "1" ]]; then
+      if [[ $(( VNUM % 2 )) -eq 0 ]]; then
+        VF="scale=2208:1242,crop=1920:1080:x='(in_w-out_w)*t/10':y='(in_h-out_h)/2',fps=30,format=yuv420p"
+      else
+        VF="scale=2208:1242,crop=1920:1080:x='(in_w-out_w)*(1-t/10)':y='(in_h-out_h)/2',fps=30,format=yuv420p"
+      fi
+    else
+      VF="scale=2208-288*t/10:1242-162*t/10:eval=frame,crop=1920:1080:x='(in_w-out_w)/2':y='(in_h-out_h)/2',fps=30,format=yuv420p"
+    fi
+    ffmpeg -nostdin -y -v error -loop 1 -t 10 -i "$NORM" -vf "$VF" -c:v libx264 -preset veryfast -crf 20 -an "$GEN_DIR/s${N}.mp4" || fail "Ken Burns clip scene $N gagal"
+    log "  still scene $N -> $GEN_DIR/s${N}.mp4 (k=$K)"
+  fi
+done < "$SCENE_LIST"
+
 # ---------- Langkah 4: pre-convert klip AI + Pass 1 concat FILTER ----------
 log "Pre-convert klip AI ke ${WIDTH}x${HEIGHT} 30fps, lalu Pass 1 (concat filter)"
 CONV_DIR="$TMPDIR_WORK/conv"
@@ -256,6 +287,8 @@ while IFS='|' read -r N FILE TYPE; do
   if [[ "$SCENE_IDX" -gt "$EFFECTIVE_SCENES" ]]; then break; fi
   if [[ "$TYPE" == "motion" && "$COMP" != "none" ]]; then
     SRC="$MOTION_DIR/s${N}.mp4"
+  elif [[ "$TYPE" == "still" ]]; then
+    SRC="$GEN_DIR/s${N}.mp4"
   else
     SRC="$WORKDIR/$FILE"
   fi
@@ -309,6 +342,7 @@ log "Pass 2: bakar subtitle dengan filter ass + campur audio final"
 ASS_PATH="$(printf '%s' "$SUBS_FILE" | sed "s/\\\\/\\\\\\\\/g; s/:/\\\\:/g; s/'/\\\\'/g")"
 ffmpeg -nostdin -y -v error -i "$PASS1" -i "$AUDIO_FILE" \
   -vf "ass='${ASS_PATH}'" \
+  -af "apad,atrim=0:$EFFECTIVE_DURATION" \
   -map 0:v -map 1:a \
   -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p \
   -c:a aac -b:a 192k -t "$EFFECTIVE_DURATION" \
